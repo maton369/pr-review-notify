@@ -1,0 +1,22 @@
+# 利用側リポジトリの .github/workflows/ にこのファイルを置く（ファイル名は任意）。
+# レビュー依頼が出るたびに Slack へ通知する。
+name: Review request notification
+
+on:
+  pull_request:
+    types: [review_requested]
+
+jobs:
+  notify:
+    uses: maton369/pr-review-notify/.github/workflows/notify-slack.yml@v1
+    secrets:
+      webhook_url: ${{ secrets.SLACK_WEBHOOK_URL }}
+    with:
+      # 任意: GitHub login -> Slack member ID。設定すると本人を <@id> でメンションできる。
+      # Slack member ID はプロフィール > その他 > メンバー ID をコピー（U で始まる）。
+      user_map: |
+        {
+          "maton369": "U012ABCDEF"
+        }
+      username: "Review Bot"
+      lang: "ja"

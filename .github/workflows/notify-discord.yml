@@ -1,0 +1,84 @@
+name: Notify review request (Discord)
+
+# 再利用可能ワークフロー。呼び出し側の `pull_request: review_requested` から uses で呼ぶ。
+# レビュー依頼が発生したら Discord の Webhook に投稿し、user_map があれば本人を <@id> でメンションする。
+on:
+  workflow_call:
+    inputs:
+      user_map:
+        description: 'GitHub login -> Discord user ID の JSON 文字列。例: {"octocat":"123456789012345678"}'
+        type: string
+        required: false
+        default: ''
+      username:
+        description: 'Webhook の表示名（省略可）'
+        type: string
+        required: false
+        default: ''
+      lang:
+        description: 'メッセージ言語 ja / en'
+        type: string
+        required: false
+        default: 'ja'
+    secrets:
+      webhook_url:
+        description: 'Discord Incoming Webhook URL'
+        required: true
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send Discord notification
+        env:
+          WEBHOOK_URL: ${{ secrets.webhook_url }}
+          USER_MAP: ${{ inputs.user_map }}
+          DISPLAY_NAME: ${{ inputs.username }}
+          LANG_: ${{ inputs.lang }}
+          # イベント値は env 経由で渡す（run スクリプトへの式埋め込みによる injection を避ける）
+          REVIEWER: ${{ github.event.requested_reviewer.login }}
+          TEAM: ${{ github.event.requested_team.name }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${REVIEWER:-}" ] && [ -z "${TEAM:-}" ]; then
+            echo "review_requested だがレビュアー/チームが空。スキップします。"
+            exit 0
+          fi
+
+          target="${REVIEWER:-$TEAM}"
+          mapped=""
+          if [ -n "${USER_MAP:-}" ]; then
+            mapped=$(printf '%s' "$USER_MAP" | jq -r --arg k "$target" '.[$k] // empty' 2>/dev/null || true)
+          fi
+
+          if [ -n "$mapped" ]; then
+            who="<@${mapped}>"
+          elif [ -n "${REVIEWER:-}" ]; then
+            who="@${REVIEWER}"
+          else
+            who="@${TEAM} (team)"
+          fi
+
+          payload=$(jq -n \
+            --arg who "$who" --arg author "$PR_AUTHOR" --arg title "$PR_TITLE" \
+            --arg num "$PR_NUMBER" --arg url "$PR_URL" \
+            --arg lang "${LANG_:-ja}" --arg uname "${DISPLAY_NAME:-}" '
+            (if $lang == "en"
+               then "📝 Review requested \($who)\n\($author) requested your review on a pull request.\n\($title) (#\($num))\n\($url)"
+               else "📝 レビュー依頼です \($who)\n\($author) さんがレビューを依頼しました。\n\($title) (#\($num))\n\($url)"
+             end) as $t
+            | {content: $t, allowed_mentions: {parse: ["users"]}}
+              + (if $uname == "" then {} else {username: $uname} end)
+          ')
+
+          code=$(curl -sS -o /tmp/resp -w '%{http_code}' -X POST \
+            -H 'Content-Type: application/json' --data "$payload" "$WEBHOOK_URL")
+          echo "HTTP ${code}"; cat /tmp/resp 2>/dev/null || true; echo
+          if [ "$code" -ge 300 ]; then
+            echo "Discord Webhook 送信に失敗しました"; exit 1
+          fi
